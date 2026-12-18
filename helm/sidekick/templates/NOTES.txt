@@ -1,0 +1,16 @@
+Sidekick is starting at https://{{ include "sidekick.host" . }}
+
+The first start downloads the {{ .Values.model.profile }} model ({{ .Values.model.runtime }}). Watch it with:
+
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }} -w
+
+When every pod is Ready, print the pairing URL (owner only, anyone with it can pair a browser):
+
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "sidekick.fullname" . }} -- sidekick pairing-url
+
+Open it in your browser. The key travels in the URL fragment, so it never reaches a server log.
+{{- if and .Values.ingress.enabled .Values.ingress.tls.enabled (not .Values.ingress.certManager.issuer) (not .Values.ingress.certManager.createIssuer) }}
+
+TLS: no cert-manager issuer is set. Provide the certificate in the Secret
+{{ .Values.ingress.tls.secretName | default (printf "%s-tls" (include "sidekick.fullname" .)) }}, or set ingress.certManager.issuer or ingress.certManager.createIssuer=true.
+{{- end }}

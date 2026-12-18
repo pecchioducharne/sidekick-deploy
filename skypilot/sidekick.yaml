@@ -1,0 +1,56 @@
+# Optional power-user path. SkyPilot (Apache-2.0) is a command line tool you run yourself.
+# Sidekick never imports it or needs it at runtime.
+#
+#   pip install "skypilot[aws,gcp,azure,kubernetes]"
+#   sky launch -c sidekick deploy/skypilot/sidekick.yaml --env SIDEKICK_REGISTRY_TOKEN
+#   sky status --endpoints sidekick     # the address
+#   sky down sidekick                   # remove everything
+#
+# SkyPilot picks the cheapest available machine across the clouds you have enabled (`sky check`).
+# It prefers a GPU and falls back to a CPU machine, so the recommended model always has a home.
+# The machine stops itself after 30 idle minutes and is deleted, so a forgotten test costs nothing.
+
+name: sidekick
+
+resources:
+  any_of:
+    - accelerators: {L4: 1}
+    - accelerators: {T4: 1}
+    - cpus: 8+
+      memory: 32+
+  disk_size: 200
+  ports: [443, 80]
+  image_id: docker:ubuntu:24.04
+  autostop:
+    idle_minutes: 30
+    down: true
+
+envs:
+  SIDEKICK_IMAGE: us-central1-docker.pkg.dev/drafted-sovereign/sidekick/drafted-sovereign@sha256:f3029581983d04a4fb3cc7fdd6b4f58fd231c765028636baafc7d44b85742418
+  SIDEKICK_MODEL_PROFILE: qwen-3-5-4b
+  SIDEKICK_MODEL_RUNTIME: auto
+  SIDEKICK_PUBLIC_HOST: ""
+  SIDEKICK_ACME_EMAIL: ""
+  SIDEKICK_REGISTRY_TOKEN: ""   # the license token from your Drafted welcome email, pass with --env
+
+# The same stack every other cloud runs. `container/` comes from this repository.
+workdir: ..
+
+setup: |
+  set -e
+  command -v docker >/dev/null || curl -fsSL https://get.docker.com | sudo sh
+  if [ -n "$SIDEKICK_REGISTRY_TOKEN" ]; then
+    registry=${SIDEKICK_IMAGE%%/*}
+    case "$registry" in
+      *-docker.pkg.dev|*gcr.io) user=_json_key_base64 ;;
+      *) user=sidekick ;;
+    esac
+    printf '%s' "$SIDEKICK_REGISTRY_TOKEN" | sudo docker login "$registry" -u "$user" --password-stdin
+  fi
+
+run: |
+  set -e
+  cd container
+  sudo --preserve-env=SIDEKICK_IMAGE,SIDEKICK_MODEL_PROFILE,SIDEKICK_MODEL_RUNTIME,SIDEKICK_PUBLIC_HOST,SIDEKICK_ACME_EMAIL \
+    docker compose -f compose.yaml up -d
+  echo "Sidekick is starting. Read the one-time pairing link with: sudo docker compose -f compose.yaml logs | grep -i pair"

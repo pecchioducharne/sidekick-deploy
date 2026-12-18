@@ -1,0 +1,101 @@
+{{- $fullname := include "sidekick.fullname" . }}
+{{- $model := include "sidekick.model" . | fromJson }}
+{{- $host := include "sidekick.host" . }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullname }}-state
+  labels: {{- include "sidekick.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.sidekick.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.sidekick.persistence.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "sidekick.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "sidekick.selector" (dict "root" . "component" "server") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8788
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "sidekick.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: 1
+  # One server process owns the installation home.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "sidekick.selector" (dict "root" . "component" "server") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "sidekick.selector" (dict "root" . "component" "server") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- include "sidekick.podSecurity" (dict "root" . "uid" 10001 "gid" 0) | nindent 8 }}
+      containers:
+        - name: sidekick
+          image: {{ include "sidekick.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
+          securityContext: {{- include "sidekick.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+          env:
+            - { name: SIDEKICK_PUBLIC_HOST, value: {{ $host | quote }} }
+            - { name: SIDEKICK_MODEL_PROFILE, value: {{ .Values.model.profile | quote }} }
+            - { name: SIDEKICK_MODEL_RUNTIME, value: {{ .Values.model.runtime | quote }} }
+            - { name: SOVEREIGN_MODEL_ID, value: {{ $model.model_id | quote }} }
+            - { name: SOVEREIGN_MODEL_REVISION, value: {{ $model.revision | quote }} }
+            - { name: SIDEKICK_MODEL_ENDPOINT, value: "http://{{ $fullname }}-model:8080/v1" }
+            - name: SOVEREIGN_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sidekick.databaseSecret" . }}
+                  key: {{ if .Values.database.existingSecret }}{{ .Values.database.existingSecretKey }}{{ else }}url{{ end }}
+            {{- with .Values.sidekick.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - { name: http, containerPort: 8788 }
+          # The server only answers its public host name, so probes send it.
+          startupProbe:
+            httpGet: { path: /health, port: http, httpHeaders: [{ name: Host, value: {{ $host | quote }} }] }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http, httpHeaders: [{ name: Host, value: {{ $host | quote }} }] }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http, httpHeaders: [{ name: Host, value: {{ $host | quote }} }] }
+            periodSeconds: 20
+            failureThreshold: 6
+          resources: {{- toYaml .Values.sidekick.resources | nindent 12 }}
+          volumeMounts:
+            - { name: state, mountPath: /var/lib/sidekick }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: state
+          persistentVolumeClaim: { claimName: {{ $fullname }}-state }
+        - { name: tmp, emptyDir: {} }
+      {{- with .Values.sidekick.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.sidekick.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

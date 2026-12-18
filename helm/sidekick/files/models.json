@@ -1,0 +1,20 @@
+{
+  "default": "qwen-3-5-4b",
+  "profiles": {
+    "qwen-3-5-4b": {
+      "label": "Qwen 3.5 4B",
+      "license": "Apache-2.0",
+      "llamacpp": {
+        "model_id": "ggml-org/Qwen3.5-4B-GGUF",
+        "revision": "8d43d974efc48399cb58957ad49c8b26bf5a109c",
+        "file": "Qwen3.5-4B-Q4_K_M.gguf",
+        "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+        "bytes": 3032091584
+      },
+      "vllm": {
+        "model_id": "Qwen/Qwen3.5-4B",
+        "revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+      }
+    }
+  }
+}

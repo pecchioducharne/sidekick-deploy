@@ -1,0 +1,93 @@
+# Sidekick image. Pin by digest; the tag is only a fallback for development.
+image:
+  repository: us-central1-docker.pkg.dev/drafted-sovereign/sidekick/drafted-sovereign
+  digest: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+# Required for the licensed image. Create the secret from the license token in your welcome email:
+#   kubectl -n NAMESPACE create secret docker-registry sidekick-license \
+#     --docker-server=us-central1-docker.pkg.dev --docker-username=_json_key_base64 --docker-password="$TOKEN"
+# then set imagePullSecrets[0].name=sidekick-license.
+imagePullSecrets: []
+
+# DNS name browsers use, for example sidekick.example.com or 203-0-113-7.sslip.io. Required.
+publicHost: ""
+
+# Leave UID, GID and fsGroup to the platform (OpenShift restricted SCC).
+openshift: false
+
+model:
+  # A key of files/models.json (the same table the image carries).
+  profile: qwen-3-5-4b
+  # llamacpp (CPU) or vllm (NVIDIA GPU).
+  runtime: llamacpp
+  # Optional Hugging Face mirror for clusters without internet access.
+  hfEndpoint: ""
+  persistence:
+    size: 12Gi
+    storageClass: ""
+  llamacpp:
+    image: ghcr.io/ggml-org/llama.cpp:server-v1.2.0@sha256:e3f7294ef852457f7eaebcd34bf021e26a5d3433d5f8f01183787debd3e109ca
+    contextSize: 16384
+    extraArgs: []
+    resources:
+      requests: { cpu: "2", memory: 6Gi }
+      limits: { memory: 10Gi }
+  vllm:
+    image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
+    maxModelLen: 16384
+    extraArgs: []
+    resources:
+      limits: { nvidia.com/gpu: 1 }
+  nodeSelector: {}
+  tolerations: []
+
+sidekick:
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { memory: 2Gi }
+  persistence:
+    size: 2Gi
+    storageClass: ""
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+# Bundled PostgreSQL (a single StatefulSet). Disable it and set database.url or database.existingSecret.
+postgres:
+  enabled: true
+  image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+  persistence:
+    size: 8Gi
+    storageClass: ""
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+
+database:
+  # External PostgreSQL URL, used when postgres.enabled is false.
+  url: ""
+  # Or a Secret holding the URL under existingSecretKey.
+  existingSecret: ""
+  existingSecretKey: url
+
+ingress:
+  enabled: true
+  className: ""
+  annotations: {}
+  tls:
+    enabled: true
+    # Secret for the certificate. cert-manager fills it when certManager.issuer is set.
+    secretName: ""
+  certManager:
+    # Name of an existing Issuer or ClusterIssuer, or the one created below.
+    issuer: ""
+    issuerKind: ClusterIssuer
+    # Create a namespaced Let's Encrypt Issuer (HTTP-01 through this ingress class). Needs cert-manager.
+    createIssuer: false
+    acmeEmail: ""
+    acmeServer: https://acme-v02.api.letsencrypt.org/directory
+
+# Allow only Sidekick to reach the model gateway and PostgreSQL.
+networkPolicy:
+  enabled: true

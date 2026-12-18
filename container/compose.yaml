@@ -1,0 +1,159 @@
+# Sidekick runtime stack. `sidekick-ctl` writes the .env beside this file; see deploy/cloud/README.md.
+# Profiles pick the model runtime: `cpu` (llama.cpp) or `gpu` (vLLM). Only Caddy publishes ports.
+name: sidekick
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sidekick
+      POSTGRES_DB: sidekick
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run sidekick-ctl to generate the database password}
+    volumes:
+      - ${SIDEKICK_DATA:-/var/lib/sidekick/data}/postgres:/var/lib/postgresql/data
+    networks: [private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sidekick -d sidekick"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    logging: *logging
+
+  sidekick:
+    image: ${SIDEKICK_IMAGE:?set SIDEKICK_IMAGE to an image reference pinned by digest}
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      SOVEREIGN_DATABASE_URL: postgresql://sidekick:${POSTGRES_PASSWORD}@postgres:5432/sidekick
+      SIDEKICK_PUBLIC_HOST: ${SIDEKICK_PUBLIC_HOST:?set the public hostname}
+      SIDEKICK_MODEL_PROFILE: ${SIDEKICK_MODEL_PROFILE:-qwen-3-5-4b}
+      SIDEKICK_MODEL_RUNTIME: ${SIDEKICK_MODEL_RUNTIME:-llamacpp}
+      SIDEKICK_MODEL_ENDPOINT: http://model:8080/v1
+    volumes:
+      - ${SIDEKICK_DATA:-/var/lib/sidekick/data}/home:/var/lib/sidekick
+    networks: [edge, private]
+    logging: *logging
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0}
+    restart: unless-stopped
+    depends_on:
+      sidekick: { condition: service_healthy }
+    environment:
+      SIDEKICK_PUBLIC_HOST: ${SIDEKICK_PUBLIC_HOST}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ${SIDEKICK_CONFIG:-/etc/sidekick}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${SIDEKICK_DATA:-/var/lib/sidekick/data}/caddy:/data
+    networks: [edge]
+    logging: *logging
+
+  # CPU: stage the pinned GGUF once (resumable, SHA-256 checked), then serve it with llama.cpp.
+  model-fetch:
+    profiles: [cpu]
+    image: ${SIDEKICK_IMAGE}
+    command: ["fetch-model", "--models", "/models"]
+    environment:
+      SIDEKICK_MODEL_PROFILE: ${SIDEKICK_MODEL_PROFILE:-qwen-3-5-4b}
+      SIDEKICK_MODEL_RUNTIME: llamacpp
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+    volumes:
+      - ${SIDEKICK_DATA:-/var/lib/sidekick/data}/models:/models
+    networks: [egress]
+    restart: "no"
+    healthcheck: { disable: true }
+    logging: *logging
+
+  model-cpu:
+    profiles: [cpu]
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-v1.2.0@sha256:e3f7294ef852457f7eaebcd34bf021e26a5d3433d5f8f01183787debd3e109ca}
+    user: "10001:0"
+    restart: unless-stopped
+    depends_on:
+      model-fetch: { condition: service_completed_successfully }
+    command:
+      - --model
+      - /models/${SIDEKICK_MODEL_REVISION}/${SIDEKICK_MODEL_FILE}
+      - --alias
+      - ${SIDEKICK_MODEL_ID}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --ctx-size
+      - "16384"
+      - --parallel
+      - "1"
+      - --reasoning
+      - "off"
+      - --no-webui
+    volumes:
+      - ${SIDEKICK_DATA:-/var/lib/sidekick/data}/models:/models:ro
+    networks:
+      private: { aliases: [model] }
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+    logging: *logging
+
+  # GPU: vLLM downloads the pinned revision into the models volume on first start.
+  model-gpu:
+    profiles: [gpu]
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56}
+    restart: unless-stopped
+    ipc: host
+    environment:
+      HF_HOME: /models/hf
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+    command:
+      - --model
+      - ${SIDEKICK_MODEL_ID}
+      - --revision
+      - ${SIDEKICK_MODEL_REVISION}
+      - --served-model-name
+      - ${SIDEKICK_MODEL_ID}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --max-model-len
+      - "16384"
+      - --default-chat-template-kwargs
+      - '{"enable_thinking": false}'
+    volumes:
+      - ${SIDEKICK_DATA:-/var/lib/sidekick/data}/models:/models
+    networks:
+      private: { aliases: [model] }
+      egress: {}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu] }
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 15s
+      timeout: 6s
+      retries: 8
+      start_period: 900s
+    logging: *logging
+
+networks:
+  # Caddy and Sidekick. Sidekick keeps outbound access for connectors.
+  edge: {}
+  # PostgreSQL and the model gateway. No route in or out.
+  private: { internal: true }
+  # Model downloads only.
+  egress: {}

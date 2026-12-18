@@ -1,0 +1,65 @@
+{{- if .Values.ingress.enabled }}
+{{- $fullname := include "sidekick.fullname" . }}
+{{- $host := include "sidekick.host" . }}
+{{- $cm := .Values.ingress.certManager }}
+{{- $issuer := $cm.issuer | default (ternary (printf "%s-letsencrypt" $fullname) "" $cm.createIssuer) }}
+{{- if $cm.createIssuer }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $issuer }}
+  labels: {{- include "sidekick.labels" . | nindent 4 }}
+spec:
+  acme:
+    server: {{ $cm.acmeServer }}
+    {{- with $cm.acmeEmail }}
+    email: {{ . }}
+    {{- end }}
+    privateKeySecretRef:
+      name: {{ $fullname }}-acme-account
+    solvers:
+      - http01:
+          ingress:
+            {{- if .Values.ingress.className }}
+            ingressClassName: {{ .Values.ingress.className }}
+            {{- end }}
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "sidekick.labels" . | nindent 4 }}
+  annotations:
+    {{- if $issuer }}
+    {{- if $cm.createIssuer }}
+    cert-manager.io/issuer: {{ $issuer }}
+    {{- else if eq $cm.issuerKind "Issuer" }}
+    cert-manager.io/issuer: {{ $issuer }}
+    {{- else }}
+    cert-manager.io/cluster-issuer: {{ $issuer }}
+    {{- end }}
+    {{- end }}
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ .Values.ingress.tls.secretName | default (printf "%s-tls" $fullname) }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}
+                port: { name: http }
+{{- end }}

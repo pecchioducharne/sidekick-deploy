@@ -1,0 +1,8 @@
+{
+  "version": "v0.1.0-rc1",
+  "image": "us-central1-docker.pkg.dev/drafted-sovereign/sidekick/drafted-sovereign@sha256:f3029581983d04a4fb3cc7fdd6b4f58fd231c765028636baafc7d44b85742418",
+  "published": true,
+  "chart": "oci://us-central1-docker.pkg.dev/drafted-sovereign/sidekick-charts/sidekick",
+  "aws_template_base": null,
+  "note": "image is the private Artifact Registry digest of this release, built by Cloud Build (deploy/container/cloudbuild.yaml). aws_template_base stays null until the templates are uploaded to S3, because CloudFormation quick-create reads only S3."
+}

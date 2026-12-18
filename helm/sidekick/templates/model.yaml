@@ -1,0 +1,153 @@
+{{- $fullname := include "sidekick.fullname" . }}
+{{- $model := include "sidekick.model" . | fromJson }}
+{{- $vllm := eq .Values.model.runtime "vllm" }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullname }}-models
+  labels: {{- include "sidekick.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.model.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.model.persistence.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-model
+  labels: {{- include "sidekick.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "sidekick.selector" (dict "root" . "component" "model") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-model
+  labels: {{- include "sidekick.labels" . | nindent 4 }}
+    app.kubernetes.io/component: model
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "sidekick.selector" (dict "root" . "component" "model") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "sidekick.selector" (dict "root" . "component" "model") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- include "sidekick.podSecurity" (dict "root" . "uid" 10001 "gid" 0) | nindent 8 }}
+      {{- if not $vllm }}
+      initContainers:
+        # Stage the pinned GGUF once: resumable, SHA-256 checked, no-op when already present.
+        - name: fetch-model
+          image: {{ include "sidekick.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["fetch-model", "--models", "/models"]
+          securityContext: {{- include "sidekick.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+          env:
+            - { name: SIDEKICK_MODEL_PROFILE, value: {{ .Values.model.profile | quote }} }
+            - { name: SIDEKICK_MODEL_RUNTIME, value: llamacpp }
+            {{- with .Values.model.hfEndpoint }}
+            - { name: HF_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      {{- end }}
+      containers:
+        - name: model
+          securityContext: {{- include "sidekick.containerSecurity" (dict "readOnly" (not $vllm)) | nindent 12 }}
+          {{- if $vllm }}
+          image: {{ .Values.model.vllm.image }}
+          args:
+            - --model
+            - {{ $model.model_id | quote }}
+            - --revision
+            - {{ $model.revision | quote }}
+            - --served-model-name
+            - {{ $model.model_id | quote }}
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8080"
+            - --max-model-len
+            - {{ .Values.model.vllm.maxModelLen | quote }}
+            - --default-chat-template-kwargs
+            - '{"enable_thinking": false}'
+            {{- range .Values.model.vllm.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: HF_HOME, value: /models/hf }
+            {{- with .Values.model.hfEndpoint }}
+            - { name: HF_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+          resources: {{- toYaml .Values.model.vllm.resources | nindent 12 }}
+          {{- else }}
+          image: {{ .Values.model.llamacpp.image }}
+          args:
+            - --model
+            - "/models/{{ $model.revision }}/{{ $model.file }}"
+            - --alias
+            - {{ $model.model_id | quote }}
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8080"
+            - --ctx-size
+            - {{ .Values.model.llamacpp.contextSize | quote }}
+            - --parallel
+            - "1"
+            - --reasoning
+            - "off"
+            - --no-webui
+            {{- range .Values.model.llamacpp.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          resources: {{- toYaml .Values.model.llamacpp.resources | nindent 12 }}
+          {{- end }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: {{ $vllm | ternary 120 60 }}
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            failureThreshold: 4
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: {{ not $vllm }}
+            - { name: tmp, mountPath: /tmp }
+            {{- if $vllm }}
+            - { name: shm, mountPath: /dev/shm }
+            {{- end }}
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: {{ $fullname }}-models }
+        - { name: tmp, emptyDir: {} }
+        {{- if $vllm }}
+        - { name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }
+        {{- end }}
+      {{- with .Values.model.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.model.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

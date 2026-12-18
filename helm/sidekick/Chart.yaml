@@ -1,0 +1,10 @@
+apiVersion: v2
+name: sidekick
+description: Drafted Sidekick with a private open-weight model, on any Kubernetes.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/pecchioducharne/sidekick-deploy
+sources:
+  - https://github.com/pecchioducharne/sidekick-deploy/tree/main/helm/sidekick
