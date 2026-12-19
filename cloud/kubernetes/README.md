@@ -16,7 +16,7 @@ kubectl -n sidekick create secret docker-registry sidekick-license \
   --docker-server=us-central1-docker.pkg.dev --docker-username=_json_key_base64 --docker-password="$T"; unset T
 helm install sidekick oci://us-central1-docker.pkg.dev/drafted-sovereign/sidekick-charts/sidekick --version 0.1.0-rc1 \
   --namespace sidekick \
-  --set imagePullSecrets[0].name=sidekick-license \
+  --set 'imagePullSecrets[0].name=sidekick-license' \
   --set publicHost=sidekick.example.com \
   --set image.digest=sha256:f3029581983d04a4fb3cc7fdd6b4f58fd231c765028636baafc7d44b85742418 \
   --set ingress.className=<class> \
